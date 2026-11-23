@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { env } from "../config/env.js";
+import { countChars } from "./charCount.js";
 
 // AI 서버 연동 (2026-11-12 구조 변경): AI 서버가 GPT에 전처리부터 초안 작성까지 맡기고, 결과를 HTTP 응답으로 바로 돌려준다.
 // 콜백(AI-02·AI-04)은 없다. GPT 응답을 기다리느라 오래 걸려서 백엔드는 사용자 요청에는 먼저 응답하고 뒤에서 기다린다.
@@ -188,9 +189,10 @@ export function toAnalysisConversationsV2(conversations: ConversationRow[]): Ana
 }
 
 // AI-01(v2) 입력 크기 (발화 본문 글자 수 합계). AI 서버의 출력 토큰 상한(요청 전체 16,000)을 넘지 않게 DRAFT-01에서 막는 데 쓴다
+// 2026-11-22: 대화 목록 charCount(CONV-02)와 같은 기준(유니코드 코드 포인트, 이모지 1자)으로 센다. 이전에는 .length라 이모지를 2자로 셌다
 export function countInputChars(conversations: AnalysisConversationV2[]) {
     return conversations.reduce(
-        (sum, { messages }) => sum + messages.reduce((acc, { text }) => acc + text.length, 0),
+        (sum, { messages }) => sum + messages.reduce((acc, { text }) => acc + (countChars(text) ?? 0), 0),
         0,
     );
 }

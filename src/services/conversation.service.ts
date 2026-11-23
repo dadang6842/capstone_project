@@ -145,10 +145,14 @@ export const conversationService = {
             skip: (page - 1) * limit,
             take: limit,
         });
+        const charCounts = await conversationRepository.countChars(
+            conversations.map((conversation) => conversation.conversationId),
+        );
         return {
             ...toPageInfo(page, limit, totalCount),
             conversations: conversations.map((conversation) => ({
                 ...toConversationResponse(conversation, conversation._count.messages),
+                charCount: charCounts.get(String(conversation.conversationId)) ?? null,
                 generation: toGeneration(conversation),
             })),
         };

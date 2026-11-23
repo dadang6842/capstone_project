@@ -173,6 +173,16 @@ export const generationStatusSchema = z
 
 export const conversationListItemSchema = conversationSchema
     .extend({
+        charCount: z
+            .number()
+            .int()
+            .nullable()
+            .meta({
+                example: 1840,
+                description:
+                    "대화 글자 수 (2026-11-22). 발화 본문(사용자+AI) 합, 공백·줄바꿈·Markdown 기호 포함, 유니코드 문자 1개 = 1자(이모지 1자). " +
+                    "초안 글자수(DRAFT-02·08 charCount)·생성 입력 상한(AI_MAX_INPUT_CHARS) 계산과 같은 기준. 발화가 없으면(수집 중·실패) null",
+            }),
         generation: z.object({
             status: generationStatusSchema,
             generations: z

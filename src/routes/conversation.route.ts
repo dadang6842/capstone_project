@@ -85,6 +85,7 @@ registry.registerPath({
     summary: "대화 목록 조회 (CONV-02)",
     description:
         "화면: A03 대화 목록, A04 분석 대상 선택. 등록일 최신순이며 수집 중·실패한 대화도 status와 함께 준다(A04에서는 COLLECTED만 고를 수 있게). 대화마다 이 대화로 만든 문서의 생성 결과(generation)를 같이 준다. " +
+        "charCount는 대화 글자 수(발화 본문 합, 유니코드 문자 단위, 발화 없으면 null)로 A03·A04에서 분량을 보여 줄 때 쓴다. " +
         "pendingDocuments는 미채택 문서 목록으로, 1개면 바로 초안 검토(A05)로, 여러 개면 펼쳐서 고른다. " +
         "generations는 아직 문서가 없는 생성 요청(생성 중, 최근 7일 안의 실패·남길 내용 없음)으로, 생성 중이면 A04에서 GEN-01 폴링, 실패면 GEN-02 다시 시도. " +
         "workspaceId를 넣으면 그 팀의 대화 전부(팀 화면 A03, 등록자 registrant 표시), 생략하면 내 개인 대화만(팀에 올린 대화는 빠짐).",

@@ -281,4 +281,19 @@ export const conversationRepository = {
             prisma.conversation.count({ where }),
         ]);
     },
+
+    // 대화별 글자 수 (대화 목록 charCount, 2026-11-22 프론트 1.1.19 GENERATION-INPUT-CHARCOUNT): 발화 본문(content) 전체 합, 사용자+AI,
+    // 공백·줄바꿈·Markdown 기호 포함. 단위는 유니코드 코드 포인트(utf8mb4의 CHAR_LENGTH, 이모지 1자)로 초안 글자수(DRAFT-02·08)와 같은 규칙.
+    // 발화가 없는 대화(수집 중·실패)는 결과에 없다 → charCount null
+    async countChars(conversationIds: bigint[]): Promise<Map<string, number>> {
+        if (conversationIds.length === 0) return new Map();
+        const rows = await prisma.$queryRaw<{ conversationId: bigint | number; charCount: unknown }[]>`
+      SELECT conversation_id AS conversationId, SUM(CHAR_LENGTH(content)) AS charCount
+      FROM conversation_messages
+      WHERE conversation_id IN (${Prisma.join(conversationIds)})
+      GROUP BY conversation_id`;
+        return new Map(
+            rows.map(({ conversationId, charCount }) => [String(conversationId), Number(String(charCount))]),
+        );
+    },
 };
