@@ -46,6 +46,7 @@ const ROUTES: Route[] = [
         keepQuery: true,
     },
     { provider: "GEMINI", hosts: ["g.co"], path: new RegExp(`^/gemini/share/${ID}$`), keepQuery: true },
+    { provider: "GEMINI", hosts: ["share.gemini.google"], path: new RegExp(`^/${ID}$`), keepQuery: true },
     { provider: "CLAUDE", hosts: ["claude.ai"], path: new RegExp(`^/share/${ID}$`), keepQuery: true },
 ];
 

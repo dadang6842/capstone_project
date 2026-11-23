@@ -27,13 +27,14 @@ SHARE_ROUTES = [
     ('chatgpt', ('chatgpt.com',), re.compile(r'^/s/' + ID + r'$'), True),
     ('gemini', ('gemini.google.com',), re.compile(r'^/(?:u/\d{1,3}/)?share/' + ID + r'$'), True),
     ('gemini', ('g.co',), re.compile(r'^/gemini/share/' + ID + r'$'), True),
+    ('gemini', ('share.gemini.google',), re.compile(r'^/' + ID + r'$'), True),
     ('claude', ('claude.ai',), re.compile(r'^/share/' + ID + r'$'), True),
 ]
 
 # 리디렉션 중에 지나가도 되는 호스트 (메인 프레임 이동만 검사. 이미지·스크립트 같은 하위 요청은 검사하지 않음)
 NAVIGATION_HOSTS = {
     'chatgpt': {'chatgpt.com', 'chat.openai.com'},
-    'gemini': {'g.co', 'gemini.google.com'},
+    'gemini': {'g.co', 'share.gemini.google', 'gemini.google.com'},
     'claude': {'claude.ai'},
 }
 
@@ -58,7 +59,7 @@ def parse_share_url(url):
         match = host in hosts and pattern.match(path)
         if not match:
             continue
-        kind = 's' if path.startswith('/s/') else 'short' if host == 'g.co' else 'share'
+        kind = 's' if path.startswith('/s/') else 'short' if host in ('g.co', 'share.gemini.google') else 'share'
         return provider, kind, match.group(1), urlunsplit(('https', host, path, parts.query if keep_query else '', ''))
     return None
 
@@ -116,7 +117,7 @@ return turns.map((turn, i) => {
 """,
     # Gemini 공개 공유 페이지: user-query(질문) / model-response(답변) 커스텀 요소 (실제 링크 미검증)
     'gemini': COMMON_JS + r"""
-const turns = outermost(Array.from(document.querySelectorAll('user-query, model-response, [data-test-id="user-query"], [data-test-id="model-response"]')));
+const turns = outermost(Array.from(document.querySelectorAll('user-query, model-response, [data-test-id="user-query"], [data-test-id="model-response"], .response-container')));
 return turns.map((turn) => {
     const isUser = turn.matches('user-query, [data-test-id="user-query"]');
     let body;
@@ -126,8 +127,9 @@ return turns.map((turn) => {
     } else {
         body = turn.querySelector('message-content .markdown') || turn.querySelector('message-content') || turn.querySelector('.markdown');
     }
-    let content = textOf(body);
-    if (isUser) content = content.replace(/^(You said|말씀하신 내용)\s*/i, '');
+    const userCopy = isUser && body ? body.cloneNode(true) : null;
+    userCopy?.querySelectorAll('button, [data-markdown-copy="exclude"], .cdk-visually-hidden').forEach(node => node.remove());
+    const content = userCopy ? (userCopy.textContent || '').trim() : textOf(body);
     return {key: null, role: isUser ? 'user' : 'assistant', content, code_blocks: codesOf(body), body_found: Boolean(body)};
 });
 """,
@@ -143,7 +145,7 @@ return turns.map((turn) => {
 
 WAIT_SELECTORS = {
     'chatgpt_s': 'main [data-turn-key], [data-message-author-role]',
-    'gemini': 'user-query, model-response, [data-test-id="user-query"]',
+    'gemini': 'user-query, model-response, [data-test-id="user-query"], .response-container',
     'claude': '[data-testid="user-message"], .font-claude-response, .font-claude-message',
 }
 
