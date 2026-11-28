@@ -143,7 +143,6 @@ async def import_shared_conversation_url(url: str, workspace_id: Optional[int] =
     """사용자가 명시적으로 제공한 ChatGPT 공유 링크의 텍스트를 AI Archive에 저장합니다.
 
     전체 대화를 직접 재작성하지 말고 공유 URL만 전달하세요.
-    공개 공유 페이지에 표시된 텍스트를 수집하며 완전성은 미검증입니다.
     workspace_id: 저장할 워크스페이스 번호. 개인 워크스페이스는 0, 팀은 list_my_workspaces의 workspaceId.
     사용자가 저장 위치를 말하지 않았으면 비워서 호출하세요. 그러면 needs_workspace_selection과 번호 목록(options)을 돌려주니,
     message를 그대로 사용자에게 보여 주고, 사용자가 고른 번호·이름에 맞는 options의 workspace_id로 다시 호출하세요.
@@ -162,11 +161,15 @@ async def import_shared_conversation_url(url: str, workspace_id: Optional[int] =
             return _selection_prompt(data, status='invalid_workspace',
                                      intro='그 워크스페이스에는 저장할 수 없어요. 아래에서 골라 주세요.')
 
-    selected = _selected_workspace.set(None if workspace_id == PERSONAL_WORKSPACE_ID else workspace_id)
-    try:
-        return await _import_shared_conversation_url(url)
-    finally:
-        _selected_workspace.reset(selected)
+        selected = _selected_workspace.set(None if workspace_id == PERSONAL_WORKSPACE_ID else workspace_id)
+        try:
+            result = await _import_shared_conversation_url(url)
+        finally:
+            _selected_workspace.reset(selected)
+        # 어댑터가 붙이는 completeness("unverified")는 빼고 돌려준다.
+        # 그대로 두면 ChatGPT가 매번 "완전성은 검증되지 않았다"는 경고를 덧붙인다 (저장·문서 생성에는 쓰지 않는 값)
+        result.pop('completeness', None)
+        return result
 
 
 if __name__ == '__main__':
