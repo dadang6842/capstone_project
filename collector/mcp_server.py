@@ -1,6 +1,6 @@
 """ChatGPT 커넥터용 MCP 서버.
 
-손요한의 mcp_adapter.register_import_tool에 인증(토큰 검사)과 저장 콜백을 붙여 HTTP로 띄운다.
+mcp_adapter.register_import_tool에 인증(토큰 검사)과 저장 콜백을 붙여 HTTP로 띄운다.
   - 주소: https://ai-archive.shop/mcp (Nginx가 이 컨테이너 8000번으로 넘김)
   - 인증: ChatGPT가 붙여 보내는 access token(백엔드 /oauth/token이 발급, HS256)을 FastMCP가 검사한다.
           토큰이 없거나 틀리면 401 + 보호 리소스 메타데이터 주소를 알려 줘서 ChatGPT가 로그인 화면을 띄운다.
@@ -124,17 +124,20 @@ async def list_my_workspaces() -> dict:
 
 
 PERSONAL_WORKSPACE_ID = 0  # 도구 인자에서 "개인 워크스페이스를 골랐음"을 나타내는 값 (백엔드에는 null로 보냄)
+ROLE_LABELS = {'OWNER': '소유자', 'ADMIN': '관리자', 'MEMBER': '일반'}
 
 
 def _selection_prompt(data, status='needs_workspace_selection',
                       intro='어느 워크스페이스에 저장할까요? 번호나 이름으로 알려 주세요.'):
     """저장할 곳을 번호 목록으로 보여 줄 응답. 사용자는 번호나 이름으로 답한다."""
-    options = [{'number': 1, 'name': data['personal']['name'], 'workspace_id': PERSONAL_WORKSPACE_ID}]
+    options = [{'number': 1, 'name': data['personal']['name'], 'workspace_id': PERSONAL_WORKSPACE_ID, 'label': data['personal']['name']}]
     options += [
-        {'number': i, 'name': w['name'], 'workspace_id': w['workspaceId']}
+        # 이름이 같은 팀도 구분되도록 내 역할과 인원수를 붙인다: "졸프팀 (소유자 · 3명)"
+        {'number': i, 'name': w['name'], 'workspace_id': w['workspaceId'],
+         'label': f"{w['name']} ({ROLE_LABELS.get(w['role'], w['role'])} · {w['memberCount']}명)"}
         for i, w in enumerate(data['workspaces'], start=2)
     ]
-    lines = '\n'.join(f"{o['number']}. {o['name']}" for o in options)
+    lines = '\n'.join(f"{o['number']}. {o['label']}" for o in options)
     return {
         'status': status,
         'options': options,
