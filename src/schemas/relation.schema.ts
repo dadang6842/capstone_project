@@ -28,6 +28,27 @@ export const relationGraphSchema = z
                 isolates: z.number().int().meta({ example: 2, description: "어떤 문서와도 이어지지 않은 문서 수" }),
             })
             .meta({ description: "개수 요약" }),
+        groups: z
+            .array(
+                z.object({
+                    groupId: z
+                        .string()
+                        .meta({
+                            example: "group-1",
+                            description: "묶음 아이디. nodes[].groupId와 같은 값 (이 응답 안에서만 유효, 저장 금지)",
+                        }),
+                    title: z.string().nullable().meta({
+                        example: "임베딩 검색 튜닝",
+                        description:
+                            "AI 서버가 묶음 안 문서를 보고 붙인 제목. 문서가 바뀌면 달라질 수 있다. 만들지 못했으면 null (화면에서는 '묶음 1'처럼 번호로 표시)",
+                    }),
+                    documentCount: z.number().int().meta({ example: 3, description: "이 묶음에 든 문서 수" }),
+                }),
+            )
+            .meta({
+                description:
+                    "묶음 목록 (문서 수 많은 순). 선이 없는 문서는 어느 묶음에도 안 들어간다. 묶음이 없으면 빈 배열",
+            }),
         nodes: z
             .array(
                 z.object({

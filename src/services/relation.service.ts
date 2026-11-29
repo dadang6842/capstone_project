@@ -35,11 +35,32 @@ async function loadGraph(scope: RelationScope) {
     }
 }
 
+// 묶음 목록 (2026-11-27). 어떤 문서가 어느 묶음인지·문서 수는 nodes[].groupId로 세고, 제목만 AI 서버 groups[]에서 가져온다.
+// AI 서버가 groups를 아직 안 주거나 어떤 묶음 제목을 못 만들었으면 그 묶음 title은 null (관계도는 정상 응답)
+// export는 scripts/test-relation-groups.ts 시험용
+export function toGroups(graph: AiRelationGraph): RelationGraph["groups"] {
+    const titles = new Map<string, string>();
+    for (const { groupId, title } of graph.groups ?? []) {
+        const trimmed = typeof title === "string" ? title.trim() : "";
+        if (trimmed) titles.set(groupId, trimmed);
+    }
+    const counts = new Map<string, number>();
+    for (const { groupId } of graph.nodes) {
+        if (groupId !== null) counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
+    }
+    // 문서 수 많은 순, 같으면 group-1, group-2 … 번호순 (AI 서버 번호 매기는 순서와 같음)
+    const order = (groupId: string) => Number(groupId.replace(/^\D+/, "")) || 0;
+    return [...counts.entries()]
+        .sort(([a, x], [b, y]) => y - x || order(a) - order(b) || a.localeCompare(b))
+        .map(([groupId, documentCount]) => ({ groupId, title: titles.get(groupId) ?? null, documentCount }));
+}
+
 function toResult(graph: AiRelationGraph, categories: Map<string, Category | null>): RelationGraph {
     // artifactId = 백엔드 문서 아이디 (동기화 때 String(documentId)로 보냄)
     return {
         snapshotId: graph.snapshotId,
         counts: graph.counts,
+        groups: toGroups(graph),
         nodes: graph.nodes.map(({ artifactId, title, groupId, degree }) => ({
             documentId: Number(artifactId),
             title,

@@ -37,6 +37,7 @@ const syncResultSchema = z.looseObject({
 });
 
 // 관계도 응답. 백엔드가 쓰는 필드만 검사하고 나머지는 무시한다
+// groups(묶음 제목, 2026-11-27 추가 요청)는 AI 서버가 아직 안 줄 수 있어서 선택이다. 없으면 백엔드가 nodes로 묶음 목록을 만들고 제목은 null
 const graphSchema = z.looseObject({
     snapshotId: z.string(),
     counts: z.object({
@@ -63,6 +64,15 @@ const graphSchema = z.looseObject({
             similarPassages: z.array(z.looseObject({ artifactId: z.string(), text: z.string() })),
         }),
     ),
+    groups: z
+        .array(
+            z.looseObject({
+                groupId: z.string(),
+                // 제목은 문자열이 아니어도(누락·null·형식 오류) 관계도 전체를 실패시키지 않고 그 묶음만 제목 없음으로 둔다
+                title: z.unknown().optional(),
+            }),
+        )
+        .optional(),
 });
 
 export type AiRelationGraph = z.infer<typeof graphSchema>;
