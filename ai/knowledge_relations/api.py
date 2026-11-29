@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .core import digest
-from .provider import OpenAIEmbeddingProvider
+from .provider import OpenAIEmbeddingProvider, OpenAIGroupTitleProvider
 from .service import RelationService, RelationConfig, ServiceError
 
 Text = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=200)]
@@ -66,6 +66,12 @@ def service_from_env(*, data_dir=None):
     if not key:
         raise RuntimeError('An embedding API key is required')
     client = OpenAI(api_key=key,base_url=base,max_retries=0,timeout=120)
+    title_provider = None
+    title_key = os.environ.get('OPENAI_API_KEY') or os.environ.get('LUNA_API_KEY')
+    if title_key:
+        title_model = os.environ.get('RELATION_TITLE_MODEL') or os.environ.get('AI_MODEL') or 'gpt-6-luna'
+        title_client = OpenAI(api_key=title_key,base_url=general_base,max_retries=0,timeout=10)
+        title_provider = OpenAIGroupTitleProvider(title_client,title_model,digest(general_base.rstrip('/')))
     root = Path(data_dir or os.environ.get('AI_DATA_DIR','./ai_data')) / 'knowledge_relations'
     def factory(scope):
         return OpenAIEmbeddingProvider(client)
@@ -77,6 +83,7 @@ def service_from_env(*, data_dir=None):
     )
     return RelationService(
         root,provider_factory=factory,config=config,
+        title_provider=title_provider,
         model=os.environ.get('EMBEDDING_MODEL','text-embedding-3-small'),
         model_revision=os.environ.get('EMBEDDING_MODEL_REVISION',''),
         provider_namespace=digest(base),tenant=os.environ.get('AI_TENANT_SCOPE','backend'),

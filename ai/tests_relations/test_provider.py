@@ -1,7 +1,7 @@
 import time
 import unittest
 from types import SimpleNamespace
-from knowledge_relations.provider import OpenAIEmbeddingProvider
+from knowledge_relations.provider import OpenAIEmbeddingProvider, OpenAIGroupTitleProvider
 
 
 class ProviderTests(unittest.TestCase):
@@ -24,6 +24,22 @@ class ProviderTests(unittest.TestCase):
         provider=OpenAIEmbeddingProvider(None)
         with self.assertRaises(TimeoutError):
             provider.embed(['a'],'model',deadline=time.monotonic()-1)
+
+    def test_group_title_request_has_group_id_schema_and_timeout(self):
+        class Client:
+            def create(self, **kwargs):
+                self.options = kwargs
+                return SimpleNamespace(status='completed',
+                                       output_text='{"groups":[{"groupId":"group-1","title":"벡터 검색"}]}')
+        client = Client()
+        provider = OpenAIGroupTitleProvider(SimpleNamespace(responses=client), 'title-model', 'test')
+        groups = [{'groupId':'group-1', 'documents':[{'title':'검색', 'excerpt':'벡터 검색'}]}]
+        result = provider.titles(groups, deadline=time.monotonic()+10)
+        self.assertEqual(result,[{'groupId':'group-1','title':'벡터 검색'}])
+        self.assertEqual(client.options['model'],'title-model')
+        schema = client.options['text']['format']['schema']
+        self.assertEqual(schema['properties']['groups']['items']['properties']['groupId']['enum'],['group-1'])
+        self.assertLessEqual(client.options['timeout'],10)
 
 
 if __name__=='__main__':unittest.main()

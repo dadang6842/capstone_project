@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from collections import Counter
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from knowledge_relations import RelationService
@@ -7,11 +8,28 @@ from knowledge_relations.api import create_app,register_relations
 from test_service import FakeProvider,documents
 
 
+class GroupTitleProvider:
+    model = 'test-titles'
+    namespace = 'test'
+
+    def __init__(self):
+        self.calls = []
+        self.fail = False
+
+    def titles(self, groups, *, deadline):
+        self.calls.append(groups)
+        if self.fail:
+            raise TimeoutError()
+        return [{'groupId':group['groupId'], 'title':'작업 기록 관리'} for group in groups]
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.provider=FakeProvider()
-        self.service=RelationService(self.tmp.name,provider_factory=lambda s:self.provider)
+        self.title_provider = GroupTitleProvider()
+        self.service=RelationService(self.tmp.name,provider_factory=lambda s:self.provider,
+                                     title_provider=self.title_provider)
         self.app=create_app(service=self.service,internal_key='test-key',enabled=True)
         self.client=TestClient(self.app)
         self.headers={'X-Internal-Api-Key':'test-key'}
@@ -27,6 +45,42 @@ class ApiTests(unittest.TestCase):
         graph=self.post('/v2/relations',{'ownerId':'42','snapshotId':result.json()['snapshotId']})
         self.assertEqual(graph.status_code,200)
         self.assertEqual(len(graph.json()['nodes']),4)
+
+    def test_group_titles_match_nodes_and_reuse_unchanged_members(self):
+        sync = self.post('/v2/relation-index/sync',self.body).json()
+        self.assertNotIn('groups',sync)
+        graph = self.post('/v2/relations',{'ownerId':'42','snapshotId':sync['snapshotId']}).json()
+        expected = Counter(n['groupId'] for n in graph['nodes'] if n['groupId'])
+        self.assertTrue(expected)
+        self.assertEqual({g['groupId']:g['documentCount'] for g in graph['groups']},expected)
+        self.assertEqual([g['groupId'] for g in graph['groups']],
+                         [f'group-{i}' for i in range(1,len(expected)+1)])
+        self.assertTrue(all(g['title'] == '작업 기록 관리' for g in graph['groups']))
+        self.assertEqual(len(self.title_provider.calls),1)
+        newer = self.post('/v2/relation-index/sync',dict(self.body,revision=2)).json()
+        self.assertEqual(newer['apiCalls'],[])
+        self.assertEqual(len(self.title_provider.calls),1)
+        edited = [dict(doc,version=2,content=doc['content']+' 후속 단계') for doc in self.body['documents']]
+        result = self.post('/v2/relation-index/sync',dict(self.body,revision=3,documents=edited))
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(len(self.title_provider.calls),2)
+
+    def test_title_timeout_still_publishes_graph_with_null_titles(self):
+        self.title_provider.fail = True
+        sync = self.post('/v2/relation-index/sync',self.body)
+        self.assertEqual(sync.status_code,200)
+        graph = self.post('/v2/relations',{'ownerId':'42','snapshotId':sync.json()['snapshotId']})
+        self.assertEqual(graph.status_code,200)
+        self.assertTrue(graph.json()['groups'])
+        self.assertTrue(all(g['title'] is None for g in graph.json()['groups']))
+        self.assertEqual(len(self.title_provider.calls),1)
+
+    def test_isolates_do_not_require_a_title_call(self):
+        sync = self.post('/v2/relation-index/sync',dict(self.body,documents=documents(1))).json()
+        graph = self.post('/v2/relations',{'ownerId':'42','snapshotId':sync['snapshotId']}).json()
+        self.assertEqual(graph['groups'],[])
+        self.assertIsNone(graph['nodes'][0]['groupId'])
+        self.assertEqual(self.title_provider.calls,[])
 
     def test_auth_required(self):
         self.assertEqual(self.client.post('/v2/relation-index/sync',json=self.body).status_code,401)
