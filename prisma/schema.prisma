@@ -393,6 +393,7 @@ model Generation {
   documentCount   Int              @default(0) @map("document_count") @db.UnsignedInt /// 이 요청으로 만든 문서 수
   createdAt       DateTime         @default(now()) @map("created_at") @db.DateTime(3) /// 요청 일시
   completedAt     DateTime?        @map("completed_at") @db.DateTime(3) /// AI 응답을 받아 끝낸 일시 (성공·문서 없음·실패 모두)
+  dismissedAt     DateTime?        @map("dismissed_at") @db.DateTime(3) /// 생성 요청 카드 확인 일시 (GEN-03). 실패·문서 없음 카드를 확인하면 카드 목록에서 빠진다. NULL이면 확인 안 함
 
   user          User?                    @relation(fields: [userId], references: [userId], onDelete: SetNull, map: "fk_generations_user")
   workspace     Workspace?               @relation(fields: [workspaceId], references: [workspaceId], onDelete: Cascade, map: "fk_generations_workspace")
