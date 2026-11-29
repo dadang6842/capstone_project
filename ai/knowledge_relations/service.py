@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .core import digest, save_json, load_documents, make_chunks, unit, compare_documents, build_graph
+from .provider import GROUP_TITLE_PROMPT
 
 
 class ServiceError(Exception):
@@ -36,7 +37,7 @@ class RelationConfig:
 
 
 class RelationService:
-    def __init__(self, root, *, provider_factory=None,
+    def __init__(self, root, *, provider_factory=None, title_provider=None,
                  model='text-embedding-3-small', provider_namespace='openai-official-v1',
                  model_revision='', tenant='backend', config=None,
                  max_documents=200, max_chunks=512, max_input_bytes=8_000_000,
@@ -44,6 +45,9 @@ class RelationService:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.provider_factory = provider_factory
+        self.title_provider = title_provider
+        self.title_key = digest(['group_titles_v1', GROUP_TITLE_PROMPT, title_provider.namespace,
+                                 title_provider.model]) if title_provider else None
         self.model, self.provider_namespace = model, provider_namespace
         self.model_revision, self.tenant = model_revision, tenant
         self.config = config or RelationConfig()
@@ -169,7 +173,8 @@ class RelationService:
                     raise ServiceError(409, 'REVISION_CONFLICT', '같은 revision에 다른 문서를 보낼 수 없습니다.')
             ledger = copy.deepcopy(state.get('ledger', {})) if state else {}
             self._validate_versions(rows, ledger)
-            if state and revision == state['revision'] and state['status'] == 'ready' and state['configKey'] == self.config_key:
+            if (state and revision == state['revision'] and state['status'] == 'ready'
+                    and state['configKey'] == self.config_key and state.get('titleKey') == self.title_key):
                 return dict(self._summary(owner, state), reused=True, apiCalls=[])
 
             attempt = {'revision':revision, 'inputHash':input_hash, 'configKey':self.config_key,
@@ -216,11 +221,12 @@ class RelationService:
                 pairs = compare_documents(docs,chunks,vectors)
                 graph = build_graph(docs,pairs,**asdict(self.config))
                 public = self._public_graph(graph)
+                public['groups'] = self._title_groups(scope, public['nodes'], docs, deadline)
                 snapshot_id = digest([scope,revision,input_hash,self.config_key])
                 for row in rows:
                     ledger[row['artifactId']] = {'version':row['version'],
                                                 'textHash':digest([row['title'],row['content']])}
-                complete = dict(attempt,status='ready',ledger=ledger,snapshotId=snapshot_id,
+                complete = dict(attempt,status='ready',ledger=ledger,snapshotId=snapshot_id,titleKey=self.title_key,
                                 graph=public,apiCalls=calls)
                 # One atomic publication: readers cannot mix nodes from one revision with edges from another.
                 save_json(folder / 'state.json', complete)
@@ -256,6 +262,74 @@ class RelationService:
                           '본문 구간은 유사한 부분의 열람용이며 관계를 입증한 인용이 아닙니다.'}
 
     @staticmethod
+    def _groups_from_nodes(nodes):
+        members = {}
+        for node in nodes:
+            if node['groupId'] is not None:
+                members.setdefault(node['groupId'], []).append(node)
+        return dict(sorted(members.items(), key=lambda item: int(item[0].split('-')[1])))
+
+    def _title_groups(self, scope, nodes, docs, deadline):
+        memberships = self._groups_from_nodes(nodes)
+        groups = [{'groupId':group_id, 'title':None, 'documentCount':len(members)}
+                  for group_id, members in memberships.items()]
+        if not groups or self.title_provider is None:
+            return groups
+        lookup = {doc['artifactId']:doc for doc in docs}
+        pending, paths = [], {}
+        for group in groups:
+            group_id = group['groupId']
+            members = memberships[group_id]
+            samples = sorted(members, key=lambda n: (-n['degree'], n['artifactId']))[:2]
+            sample_docs = [{'title':n['title'][:80], 'excerpt':lookup[n['artifactId']]['content'][:120]}
+                           for n in samples]
+            signature = sorted((n['artifactId'], n['title'], n['contentHash']) for n in members)
+            key = digest([self.title_key, signature, sample_docs])
+            path = self._folder(scope) / 'group_titles' / (key + '.json')
+            try:
+                cached = json.loads(path.read_text(encoding='utf-8')).get('title')
+            except (OSError, ValueError, AttributeError):
+                cached = None
+            if self._valid_title(cached):
+                group['title'] = cached
+                continue
+            pending.append({'groupId':group_id, 'documents':sample_docs})
+            paths[group_id] = path
+        if not pending or deadline - time.monotonic() <= .1:
+            return groups
+        try:
+            output = self.title_provider.titles(pending, deadline=min(deadline, time.monotonic() + 10))
+        except Exception:
+            return groups
+        if not isinstance(output, list):
+            return groups
+        titles, duplicates = {}, set()
+        for row in output:
+            if not isinstance(row, dict) or not isinstance(row.get('groupId'), str):
+                continue
+            group_id = row['groupId']
+            if group_id not in paths:
+                continue
+            if group_id in titles:
+                duplicates.add(group_id)
+            titles[group_id] = row.get('title')
+        for group in groups:
+            group_id = group['groupId']
+            title = titles.get(group_id)
+            title = title.strip() if isinstance(title, str) else None
+            if group_id not in duplicates and self._valid_title(title):
+                group['title'] = title
+                try:
+                    save_json(paths[group_id], {'title':title})
+                except OSError:
+                    pass  # The published snapshot can still carry the title.
+        return groups
+
+    @staticmethod
+    def _valid_title(title):
+        return isinstance(title, str) and 0 < len(title) <= 32 and bool(title.strip()) and title.isprintable()
+
+    @staticmethod
     def _summary(owner, state):
         return {'ownerId':owner,'indexRevision':state['revision'],'snapshotId':state['snapshotId'],
                 'indexStatus':'ready','counts':state['graph']['counts'],
@@ -271,4 +345,8 @@ class RelationService:
                 raise ServiceError(409,'RELATION_INDEX_NOT_READY','최신 문서 연결 갱신이 완료되지 않았습니다.')
             if snapshot_id != state['snapshotId']:
                 raise ServiceError(409,'STALE_SNAPSHOT','문서 연결이 변경됐습니다. 최신 snapshotId로 조회하세요.')
-            return dict(self._summary(owner,state),**copy.deepcopy(state['graph']))
+            graph = copy.deepcopy(state['graph'])
+            if 'groups' not in graph:
+                graph['groups'] = [{'groupId':group_id, 'title':None, 'documentCount':len(members)}
+                                   for group_id, members in self._groups_from_nodes(graph['nodes']).items()]
+            return dict(self._summary(owner,state),**graph)
