@@ -5,6 +5,7 @@ recomputed. No claim of distributed safety or incremental graph computation.
 """
 import copy
 import json
+import logging
 import threading
 import time
 import uuid
@@ -13,7 +14,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .core import digest, save_json, load_documents, make_chunks, unit, compare_documents, build_graph
-from .provider import GROUP_TITLE_PROMPT
+from .provider import GROUP_TITLE_PROMPT, InvalidGroupTitleResponse
+
+logger = logging.getLogger(__name__)
 
 
 class ServiceError(Exception):
@@ -46,7 +49,7 @@ class RelationService:
         self.root.mkdir(parents=True, exist_ok=True)
         self.provider_factory = provider_factory
         self.title_provider = title_provider
-        self.title_key = digest(['group_titles_v1', GROUP_TITLE_PROMPT, title_provider.namespace,
+        self.title_key = digest(['group_titles_v2', GROUP_TITLE_PROMPT, title_provider.namespace,
                                  title_provider.model]) if title_provider else None
         self.model, self.provider_namespace = model, provider_namespace
         self.model_revision, self.tenant = model_revision, tenant
@@ -273,18 +276,20 @@ class RelationService:
         memberships = self._groups_from_nodes(nodes)
         groups = [{'groupId':group_id, 'title':None, 'documentCount':len(members)}
                   for group_id, members in memberships.items()]
-        if not groups or self.title_provider is None:
+        if self.title_provider is None:
+            for group_id in memberships:
+                self._log_title_failure(scope, group_id, 'provider_not_configured')
             return groups
         lookup = {doc['artifactId']:doc for doc in docs}
         pending, paths = [], {}
         for group in groups:
             group_id = group['groupId']
             members = memberships[group_id]
-            samples = sorted(members, key=lambda n: (-n['degree'], n['artifactId']))[:2]
-            sample_docs = [{'title':n['title'][:80], 'excerpt':lookup[n['artifactId']]['content'][:120]}
-                           for n in samples]
+            ordered_members = sorted(members, key=lambda n: (-n['degree'], n['artifactId']))
+            title_docs = [{'title':n['title'][:80], 'excerpt':lookup[n['artifactId']]['content'][:120]}
+                          for n in ordered_members]
             signature = sorted((n['artifactId'], n['title'], n['contentHash']) for n in members)
-            key = digest([self.title_key, signature, sample_docs])
+            key = digest([self.title_key, signature, title_docs])
             path = self._folder(scope) / 'group_titles' / (key + '.json')
             try:
                 cached = json.loads(path.read_text(encoding='utf-8')).get('title')
@@ -293,37 +298,64 @@ class RelationService:
             if self._valid_title(cached):
                 group['title'] = cached
                 continue
-            pending.append({'groupId':group_id, 'documents':sample_docs})
+            pending.append({'groupId':group_id, 'documents':title_docs})
             paths[group_id] = path
-        if not pending or deadline - time.monotonic() <= .1:
+        if not pending:
             return groups
-        try:
-            output = self.title_provider.titles(pending, deadline=min(deadline, time.monotonic() + 10))
-        except Exception:
-            return groups
-        if not isinstance(output, list):
-            return groups
-        titles, duplicates = {}, set()
+        failure_reason = None
+        if deadline - time.monotonic() <= .1:
+            failure_reason, output = 'budget_exhausted', []
+        else:
+            try:
+                output = self.title_provider.titles(pending, deadline=min(deadline, time.monotonic() + 10))
+                if not isinstance(output, list):
+                    raise InvalidGroupTitleResponse('Expected a list of group titles')
+            except InvalidGroupTitleResponse:
+                failure_reason, output = 'invalid_response', []
+            except Exception as exc:
+                timed_out = isinstance(exc, TimeoutError) or type(exc).__name__ == 'APITimeoutError'
+                failure_reason, output = ('timeout' if timed_out else 'provider_error'), []
+        titles, invalid_groups = {}, set()
         for row in output:
             if not isinstance(row, dict) or not isinstance(row.get('groupId'), str):
                 continue
             group_id = row['groupId']
             if group_id not in paths:
                 continue
-            if group_id in titles:
-                duplicates.add(group_id)
-            titles[group_id] = row.get('title')
+            if group_id in titles or 'title' not in row:
+                invalid_groups.add(group_id)
+                continue
+            titles[group_id] = row['title']
         for group in groups:
             group_id = group['groupId']
-            title = titles.get(group_id)
-            title = title.strip() if isinstance(title, str) else None
-            if group_id not in duplicates and self._valid_title(title):
+            if group_id not in paths:
+                continue
+            if failure_reason:
+                self._log_title_failure(scope, group_id, failure_reason)
+                continue
+            if group_id in invalid_groups or group_id not in titles:
+                self._log_title_failure(scope, group_id, 'invalid_response')
+                continue
+            title = titles[group_id]
+            if title is None:
+                self._log_title_failure(scope, group_id, 'no_shared_topic')
+                continue
+            if isinstance(title, str):
+                title = title.strip()
+            if self._valid_title(title):
                 group['title'] = title
                 try:
                     save_json(paths[group_id], {'title':title})
                 except OSError:
                     pass  # The published snapshot can still carry the title.
+            else:
+                self._log_title_failure(scope, group_id, 'invalid_title')
         return groups
+
+    @staticmethod
+    def _log_title_failure(scope, group_id, reason):
+        logger.warning('relation_group_title_unavailable scope=%s groupId=%s reason=%s',
+                       scope, group_id, reason)
 
     @staticmethod
     def _valid_title(title):
@@ -346,7 +378,9 @@ class RelationService:
             if snapshot_id != state['snapshotId']:
                 raise ServiceError(409,'STALE_SNAPSHOT','문서 연결이 변경됐습니다. 최신 snapshotId로 조회하세요.')
             graph = copy.deepcopy(state['graph'])
-            if 'groups' not in graph:
-                graph['groups'] = [{'groupId':group_id, 'title':None, 'documentCount':len(members)}
-                                   for group_id, members in self._groups_from_nodes(graph['nodes']).items()]
+            titles = {group['groupId']:group['title'] for group in graph.get('groups', [])}
+            graph['groups'] = [
+                {'groupId':group_id, 'title':titles.get(group_id), 'documentCount':len(members)}
+                for group_id, members in self._groups_from_nodes(graph['nodes']).items()
+            ]
             return dict(self._summary(owner,state),**graph)
